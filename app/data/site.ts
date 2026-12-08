@@ -9,7 +9,7 @@ export const PHONE = "010-9413-4686";
 export const LOGO_IMAGE = "/5C4799F6-712E-4F0E-8030-2B96BB5FC1C9.png";
 
 // 콘텐츠 최종 수정일 (내용을 크게 바꾸면 갱신)
-export const CONTENT_UPDATED = "2026-11-26";
+export const CONTENT_UPDATED = "2026-12-08";
 
 export const SERVICE_AREAS = ["서울", "경기", "인천", "충남", "충북"];
 

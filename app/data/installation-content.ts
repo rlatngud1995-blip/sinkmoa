@@ -3,7 +3,8 @@
 
    92개 지역 페이지의 제목·설명·본문·FAQ가
    서로 비슷해지지 않도록 지역 고유 정보(동·읍·면,
-   인접 지역)와 지역별로 다른 문장 패턴을 조합합니다.
+   인접 지역)와 know.ts 의 주제를 겹치지 않게 배정합니다.
+   공통 설명(작업 순서·옵션 가격표)은 설치 안내 페이지에만 둡니다.
    같은 지역은 항상 같은 결과가 나옵니다(빌드 간 고정).
 ========================================= */
 
@@ -12,7 +13,8 @@ import {
   getInstallationLocation,
 } from "./installation-regions";
 import { DISTRICT_PROFILES } from "./district-profiles";
-import { PHONE, PRICE } from "./site";
+import { KNOW } from "./know";
+import { PRICE } from "./site";
 
 /* ---------- 한국어 조사 ---------- */
 
@@ -64,79 +66,18 @@ function pick<T>(list: T[], seed: number) {
 }
 
 
-/* ---------- 지역 간 문장 조합 분산 배정 ----------
-   각 지역 페이지가 다른 지역과 같은 문장 패턴을
-   최대한 덜 공유하도록, 고정 시드로 조합을 배정합니다. */
+/* ---------- 지역 간 주제 배정 ----------
+   어떤 두 지역을 비교해도 네 주제(a·b·c·d) 중 최대 한 개만 같습니다. (121개 지역까지) */
 
-const DIMS = {
-  title: 8,
-  desc: 6,
-  p1: 6,
-  p2: 4,
-  p3: 3,
-  answer: 3,
-  cost: 3,
-  local: 3,
-  faq: 8,
-} as const;
+const Q = 11;
+const ORDER = Object.entries(INSTALLATION_REGIONS).flatMap(([r, v]) =>
+  v.districts.map((d) => `${r}/${d.slug}`)
+);
 
-type DimKey = keyof typeof DIMS;
-const DIM_KEYS = Object.keys(DIMS) as DimKey[];
-
-let assignmentCache: Map<string, Record<DimKey, number>> | null = null;
-
-function getAssignment(key: string): Record<DimKey, number> {
-  if (!assignmentCache) {
-    assignmentCache = new Map();
-    const keys = Object.entries(INSTALLATION_REGIONS).flatMap(
-      ([r, v]) => v.districts.map((d) => `${r}/${d.slug}`)
-    );
-    const chosen: number[][] = [];
-    let rng = 123456789;
-    const rand = () => {
-      rng ^= rng << 13;
-      rng ^= rng >>> 17;
-      rng ^= rng << 5;
-      return (rng >>> 0) / 4294967296;
-    };
-
-    for (const k of keys) {
-      let best: number[] = [];
-      let bestScore = Infinity;
-      for (let t = 0; t < 400; t++) {
-        const cand = DIM_KEYS.map((d) => Math.floor(rand() * DIMS[d]));
-        let worst = 0;
-        let total = 0;
-        for (const prev of chosen) {
-          let same = 0;
-          for (let i = 0; i < cand.length; i++) {
-            if (cand[i] === prev[i]) same++;
-          }
-          worst = Math.max(worst, same);
-          total += same * same;
-        }
-        const score = worst * 100000 + total;
-        if (score < bestScore) {
-          bestScore = score;
-          best = cand;
-        }
-      }
-      chosen.push(best);
-      assignmentCache.set(
-        k,
-        Object.fromEntries(
-          DIM_KEYS.map((d, i) => [d, best[i]])
-        ) as Record<DimKey, number>
-      );
-    }
-  }
-
-  return (
-    assignmentCache.get(key) ??
-    (Object.fromEntries(
-      DIM_KEYS.map((d) => [d, hash(key + d) % DIMS[d]])
-    ) as Record<DimKey, number>)
-  );
+function assign(key: string) {
+  const i = Math.max(0, ORDER.indexOf(key));
+  const at = (x: number) => ((i % Q) + (Math.floor(i / Q) % Q) * x) % Q;
+  return { a: KNOW.a[at(1)], b: KNOW.b[at(2)], c: KNOW.c[at(3)], d: KNOW.d[at(4)] };
 }
 
 const won = (n: number) => n.toLocaleString("ko-KR") + "원";
@@ -169,12 +110,10 @@ export type DistrictContent = {
   keywords: string[];
   h1Sub: string;
   heroCopy: string;
-  intro: string[];
   answer: string;
-  townTags: string[];
+  topics: { t: string; p: string }[];
   faq: FaqItem[];
   productOrder: number;
-  ctaCopy: string;
 };
 
 export function getNearLinks(near: string[]): NearLink[] {
@@ -214,227 +153,78 @@ export function getDistrictContent(
   const nearNames = near.map((x) => x.label);
 
   // 항목마다 독립적인 고정 시드
-  const seed = (salt: number) => hash(`${key}#${salt}`);
-  const a = getAssignment(key);
+  const seed = (salt: string) => hash(`${key}#${salt}`);
+  const k = assign(key);
+  const [m, sub] = seed("main") % 2 ? [k.a, k.b] : [k.b, k.a];
 
   const t0 = towns[0];
   const t1 = towns[1] ?? towns[0];
-  const t2 = towns[2] ?? towns[1] ?? towns[0];
-  const T2 = towns.slice(0, 2).join("·");
-  const T3 = towns.slice(0, 3).join("·");
-  const Tall = towns.join(", ");
-
+  const last = towns[towns.length - 1];
   const strip = (t: string) => t.replace(/(동|읍|면)$/, "");
-  // 제목용 동네 이름 (지역명과 같거나 중복되는 이름 제외)
-  const sNames = Array.from(
-    new Set(towns.map(strip).filter((x) => x && x !== n))
-  );
-  const S2 = sNames.slice(0, 2).join("·") || n;
-  const S3 = sNames.slice(0, 3).join("·") || n;
-  const s0 = sNames[0] ?? n;
+  const s0 = towns.map(strip).find((x) => x && x !== n) ?? n;
+  const firstOf = (p: string) => p.split(/(?<=[.])\s/)[0];
 
   /* ----- 제목 (레이아웃에서 " | 싱크모아"가 자동으로 붙음) ----- */
 
-  const titles = [
-    `${n} 싱크볼 교체 · ${S2} 사각싱크볼 설치`,
-    `${S2} 싱크볼 교체 | ${n} 사각싱크볼 시공 비용`,
-    `${n} 싱크볼 교체 17만원부터 · ${S3} 방문 설치`,
-    `${n} 사각싱크볼 설치 · 싱크볼 교체와 상판 타공 (${S2})`,
-    `${n} 싱크대 싱크볼만 교체 · ${S2} 인셋 싱크볼 시공`,
-    `${n} 싱크볼 교체 상담 · 철거부터 수전 연결까지 (${S2})`,
-    `${n} 싱크볼 교체 비용과 설치 안내 | ${S3}`,
-    `${s0} 사각싱크볼 교체 · ${n} 싱크볼 철거·설치 17만원`,
-  ];
-  const title = titles[a.title % titles.length];
-
-  /* ----- 메타 설명 ----- */
-
-  const descriptions = [
-    `${full} ${T3} 싱크볼 교체·사각싱크볼 설치. 기본 설치비 17만원(기존 볼 철거, 수전·배수구 연결 포함), 상판 타공 +5만원. 사진으로 설치 가능 여부부터 확인해 드립니다.`,
-    `${n}에서 싱크대는 그대로 두고 싱크볼만 바꾸고 싶다면 싱크모아. ${T3} 방문 시공, 백조·리젠스·벨라고·아티잔 사각싱크볼과 설치비 17만원을 안내합니다.`,
-    `${T3} 등 ${full} 전 지역 싱크볼 교체. 오래된 싱크볼을 사각 인셋 싱크볼로 바꾸고 상판 타공, 6WAY 수전, 올스텐 배수구까지 한 번에 상담하세요.`,
-    `${full} 사각싱크볼 설치 비용: 설치비 170,000원, 상판 타공 50,000원, 올스텐 배수구 20,000원. ${T2} 등 ${n} 지역 견적은 문자 상담으로 빠르게 받아보세요.`,
-    `${josa(n, "은")} 물론 ${T3}까지 — 기존 싱크볼 철거, 상판 타공 확인, 사각싱크볼 설치, 누수 점검 순서로 시공합니다. 제품 39만원대부터, 설치비 17만원.`,
-    `현재 싱크볼 사진만 보내주시면 ${n}(${T3}) 설치 가능 모델과 총 비용을 안내합니다. 사각싱크볼 39만~44만원, 기본 설치비 17만원.`,
-  ];
-  const description = descriptions[a.desc % descriptions.length];
-
-  /* ----- 히어로 ----- */
-
-  const h1Sub = pick(
+  const keyword = pick(
+    ["싱크볼 교체", "사각싱크볼 교체", "싱크볼 설치", "사각싱크볼 설치", "인셋 싱크볼 교체", "싱크대 볼 교체", "싱크볼 시공"],
+    seed("kw")
+  );
+  const title = pick(
     [
-      "사각싱크볼 설치",
-      "상판은 그대로, 볼만 새로",
-      "사각 인셋 싱크볼 시공",
-      "철거부터 누수 점검까지",
-      "넓은 사각싱크볼로",
+      `${n} ${keyword}, ${m[0]}`,
+      `${n} ${keyword} - ${sub[0]}·${m[0]}`,
+      `${m[0]} | ${n} ${keyword}`,
+      `${n} ${s0} ${keyword}: ${m[0]}`,
     ],
-    seed(8)
+    seed("title")
+  );
+
+  const description = pick(
+    [
+      `${full} ${t0}·${t1} 싱크볼 교체 상담. ${firstOf(m[1])}`,
+      `${firstOf(m[1])} ${n} 싱크볼 교체 전에 확인하세요. 설치비 17만원부터.`,
+      `${n} 싱크볼 교체 안내: ${m[0]}, ${sub[0]}. ${towns.slice(0, 4).join(", ")} 방문 설치.`,
+      `${t0}에서 ${last}까지 ${n} 사각싱크볼 설치. ${firstOf(sub[1])}`,
+    ],
+    seed("desc")
   );
 
   const heroCopy = pick(
     [
-      `${T2} 등 ${full} 전 지역,\n기존 싱크볼 철거부터 수전·배수구 연결까지 상담합니다.`,
-      `싱크볼 사진 한 장이면 충분합니다.\n${n} 어디든 설치 가능 여부를 먼저 확인해 드립니다.`,
-      `${t0}부터 ${t1}까지,\n${n} 주방 싱크볼 교체를 한 번에 진행합니다.`,
-      `설치비 17만원, 상판 타공 5만원.\n${n} 싱크볼 교체 비용을 투명하게 안내합니다.`,
+      `${t0}에서 ${last}까지,\n‘${m[0]}’부터 차근히 안내합니다.`,
+      `${n} 주방 사진을 보내 주세요.\n${t1} 댁에 맞는 볼을 추려 드립니다.`,
+      `‘${sub[0]}’ 고민이라면\n${n} ${t0} 주방 사진으로 확인해 보세요.`,
+      `${full} ${t1} 주방,\n볼 하나만 새로 바꿔도 됩니다.`,
+      `${last} 가정집부터 ${t0} 아파트까지\n${n} 방문을 상담합니다.`,
     ],
-    seed(11)
+    seed("hero")
   );
 
-  /* ----- 본문 소개 (지역마다 다른 조합) ----- */
+  /* ----- AI 검색용 핵심 답변 ----- */
 
-  const p1 = pick(
-    [
-      `${full} ${T3} 일대에서 기존 싱크볼을 사각싱크볼로 바꾸려는 분들의 상담을 받고 있습니다. 현재 싱크볼 사진과 상판 타공 치수를 보내주시면 그대로 들어가는 모델이 있는지 먼저 확인해 드립니다.`,
-      `${n} 싱크볼 교체 상담은 사진 한 장으로 시작합니다. ${t0}, ${t1}, ${t2} 등 ${full} 어느 동네든 기존 싱크볼 치수와 상판 재질만 알면 철거 후 재타공이 필요한지 미리 판단할 수 있습니다.`,
-      `싱크볼 교체를 고민할 때 가장 먼저 확인할 것은 지금 상판에 새 제품이 그대로 들어가는지입니다. ${n}(${T3}) 고객님께는 사진과 치수를 받아 맞는 사각싱크볼 모델과 필요한 작업을 정리해 드립니다.`,
-      `${n}에서 싱크대 전체를 바꾸지 않고 싱크볼만 교체하고 싶다면, 기존 상판을 살린 채 볼만 바꾸는 방식이 가장 경제적입니다. 싱크모아는 ${T3} 등 ${full} 전 지역에서 이 방식으로 시공합니다.`,
-      `${full} 싱크볼 교체는 기존 볼 철거, 상판 타공 확인, 새 사각싱크볼 설치, 수전·배수구 연결, 누수 점검 순서로 진행됩니다. ${t0}·${t1}·${t2} 어느 현장이든 같은 기준으로 작업합니다.`,
-      `좁고 깊이가 얕은 예전 싱크볼은 큰 냄비나 프라이팬을 씻기 불편합니다. ${n} ${T3} 지역에서 넓은 사각 인셋 싱크볼로 교체를 원하시면 제품 선택부터 설치까지 한 번에 안내해 드립니다.`,
-    ],
-    a.p1
-  );
-
-  const p2 = pick(
-    [
-      `기본 설치비는 ${won(PRICE.installation)}이며 기존 싱크볼 철거와 기존 수전·배수구 연결이 포함됩니다. 상판 타공이 필요하면 ${won(PRICE.cutting)}, 올스텐 배수구로 바꾸면 ${won(PRICE.drain)}이 추가됩니다.`,
-      `제품은 백조 고니 8630, 리젠스 8603 엠보, 벨라고 BLE-858, 아티잔 DU858BLR 중에서 상판 타공 크기에 맞춰 고르면 됩니다. 설치비 ${won(PRICE.installation)}에 철거와 기본 연결 작업이 들어 있습니다.`,
-      `상판 타공 사이즈가 780×400mm 전후라면 대부분 추가 가공 없이 교체할 수 있고, 크기가 다르면 상판 타공(${won(PRICE.cutting)})으로 맞춥니다. 정확한 판단은 현장 사진으로 해 드립니다.`,
-      `수전까지 함께 바꾸고 싶다면 6WAY 수전(${won(PRICE.faucet)})을, 배수구 위생이 신경 쓰인다면 올스텐 배수구(${won(PRICE.drain)})를 함께 선택할 수 있습니다.`,
-    ],
-    a.p2
-  );
-
-  const p3 = nearNames.length
-    ? pick(
-        [
-          `${josa(n, "과")} 맞닿은 ${nearNames.join(", ")} 지역도 같은 조건으로 설치 상담이 가능합니다.`,
-          `인근 ${nearNames.join("·")} 지역에서도 동일한 설치비와 옵션 가격으로 시공합니다.`,
-          `${n} 외에 ${nearNames.join(", ")}에서 문의하셔도 같은 기준으로 견적을 안내합니다.`,
-        ],
-        a.p3
-      )
-    : "";
-
-  const intro = [p1, p2, p3].filter(Boolean);
-
-  /* ----- AI 검색용 핵심 답변 (지역별 문장) ----- */
-
+  const price = won(PRICE.installation);
   const answer = pick(
     [
-      `${full}에서 싱크볼을 교체하면 기본 설치비 ${won(PRICE.installation)}에 제품 가격(390,000~440,000원)이 더해지고, 상판 타공이 필요하면 ${won(PRICE.cutting)}이 추가됩니다.`,
-      `${n} 싱크볼 교체 총비용은 제품가 39만~44만원 + 설치비 17만원이 기본이며, 기존 상판 크기가 맞지 않을 때만 타공비 5만원이 붙습니다.`,
-      `${T2} 등 ${n} 지역 싱크볼 교체는 설치비 ${won(PRICE.installation)}(철거·수전·배수구 연결 포함)부터 시작하고, 사각싱크볼 제품은 390,000원부터 선택할 수 있습니다.`,
+      `${full} 싱크볼 교체 설치비는 ${price}부터이고 제품 값은 따로입니다. ${towns.join(", ")} 방문을 상담합니다.`,
+      `${n}에서 볼만 바꾸는 작업은 ${price}에 제품 값을 더해 계산합니다. ${t0}, ${t1} 구멍 크기가 맞지 않을 때 타공비가 붙습니다.`,
+      `${towns.join("·")} 어디든 기본 설치비는 ${price}입니다. ${n} 견적은 사진과 구멍 치수로 냅니다.`,
+      `싱크대는 두고 볼만 새로 다는 ${n} 설치는 ${price}부터 시작합니다. ${last} 방문도 같은 기준입니다.`,
+      `${t0} 주방에 사각싱크볼을 달 때 드는 돈은 제품 값과 설치비 ${price}입니다. ${full} 안에서는 같은 기준으로 안내합니다.`,
     ],
-    a.answer
+    seed("answer")
   );
 
-  /* ----- 동별 태그 ----- */
-
-  const tagPool = [
-    "싱크볼 교체",
-    "사각싱크볼 설치",
-    "상판 타공",
-    "싱크볼 철거·설치",
-    "수전·배수구 연결",
-    "인셋 싱크볼 시공",
-  ];
-  const townTags = towns.map(
-    (_, i) => tagPool[(i + seed(26)) % tagPool.length]
-  );
-
-  /* ----- FAQ ----- */
-
-  const costFaq = pick<FaqItem>(
+  const nearText = nearNames.join(", ");
+  const localFaq = pick<FaqItem>(
     [
-      {
-        q: `${n} 싱크볼 교체 비용은 얼마인가요?`,
-        a: `기본 설치비는 ${won(PRICE.installation)}이며 기존 싱크볼 철거와 기존 수전·배수구 연결이 포함됩니다. 제품 가격(390,000~440,000원)과 상판 타공 등 추가 작업비는 별도입니다.`,
-      },
-      {
-        q: `${n}에서 사각싱크볼로 바꾸면 총 얼마 정도 드나요?`,
-        a: `제품가에 설치비 ${won(PRICE.installation)}을 더한 금액이 기본입니다. 예를 들어 백조 고니 8630(390,000원)으로 교체하면 560,000원이고, 상판 타공이 필요하면 ${won(PRICE.cutting)}이 추가됩니다.`,
-      },
-      {
-        q: `${full} 싱크볼 설치비에는 무엇이 포함되나요?`,
-        a: `설치비 ${won(PRICE.installation)}에는 기존 싱크볼 철거, 새 싱크볼 설치, 기존 수전과 배수구 재연결이 포함됩니다. 상판 타공(${won(PRICE.cutting)}), 올스텐 배수구(${won(PRICE.drain)}), 6WAY 수전(${won(PRICE.faucet)})은 선택 사항입니다.`,
-      },
+      { q: `${last}도 방문하나요?`, a: `네. ${towns.join(", ")} 모두 ${n} 방문 범위입니다.` },
+      { q: `${t1} 아파트도 가능한가요?`, a: `가능합니다. ${n} ${t0}와 마찬가지로 상판 사진을 먼저 봅니다.`.replace(`${t0}와`, josa(t0, "과")) },
+      { q: `${n} 근처에 사는데 상담되나요?`, a: nearText ? `${nearText} 지역도 설치 페이지가 있습니다. 동네 이름을 알려 주세요.` : `${full} 안팎 어디인지 동네 이름을 알려 주세요.` },
+      { q: `${t0} 설치 날짜는 어떻게 잡나요?`, a: `원하는 날을 두세 개 주시면 ${t1}, ${last} 일정과 이어 봅니다.` },
     ],
-    a.cost
+    seed("local")
   );
-
-  const localFaq: FaqItem = {
-    q: pick(
-      [
-        `${T2} 쪽도 방문 설치가 되나요?`,
-        `${t2} 아파트도 싱크볼 교체가 가능한가요?`,
-        `${n} 외곽 지역도 출장 시공하나요?`,
-      ],
-      a.local
-    ),
-    a: `네. ${Tall} 등 ${full} 전 지역에서 방문 시공합니다. 설치 일정은 주소와 현장 사진을 확인한 뒤 상담으로 조율합니다.`,
-  };
-
-  const pool: FaqItem[] = [
-    {
-      q: "싱크대 전체를 바꾸지 않고 싱크볼만 교체할 수 있나요?",
-      a: "네. 기존 상판과 하부장은 그대로 두고 싱크볼만 철거한 뒤 새 사각싱크볼을 설치합니다. 상판 상태가 양호하면 가장 경제적인 방법입니다.",
-    },
-    {
-      q: "지금 쓰는 원형 싱크볼을 사각싱크볼로 바꿀 수 있나요?",
-      a: "기존 상판 타공 크기와 상판 재질을 확인한 뒤 설치 가능한 사각싱크볼을 안내합니다. 크기가 맞지 않으면 상판 타공·확장 작업으로 맞춥니다.",
-    },
-    {
-      q: "상판 타공 작업도 해주나요?",
-      a: `현장 상태와 상판 재질을 사진으로 확인한 뒤 가능한 경우 타공 또는 확장 작업을 진행합니다. 비용은 ${won(PRICE.cutting)}입니다.`,
-    },
-    {
-      q: "기존 수전과 배수구는 다시 연결해 주나요?",
-      a: "기존 수전과 배수구 재연결은 기본 설치비에 포함되어 있습니다. 설치 후 누수 여부까지 점검합니다.",
-    },
-    {
-      q: "견적은 어떻게 받나요?",
-      a: `현재 싱크볼 사진, 상판 타공 치수(가로×세로), 설치 주소를 문자(${PHONE})나 견적문의 페이지로 보내주시면 설치 가능 모델과 총 비용을 안내합니다.`,
-    },
-    {
-      q: "설치 없이 제품만 구매할 수도 있나요?",
-      a: "네. 사각싱크볼 제품만 단독으로 구매해 택배로 받으실 수 있고, 올스텐 배수구 옵션도 함께 선택할 수 있습니다.",
-    },
-    {
-      q: "어떤 브랜드의 사각싱크볼을 설치하나요?",
-      a: "백조 고니 8630(390,000원), 리젠스 8603 엠보(420,000원), 아티잔 DU858BLR(420,000원), 벨라고 BLE-858(440,000원) 인셋 사각싱크볼을 취급합니다.",
-    },
-    {
-      q: "수전도 같이 바꿀 수 있나요?",
-      a: `싱크볼 교체와 함께 6WAY 수전(${won(PRICE.faucet)})으로 변경할 수 있습니다. 기존 수전을 계속 쓰는 경우 재연결은 무료입니다.`,
-    },
-  ];
-
-  const start = a.faq % pool.length;
-  const chosen = [0, 3, 6, 1].map(
-    (step) => pool[(start + step) % pool.length]
-  );
-
-  const faq = [costFaq, localFaq, ...chosen];
-
-  /* ----- 기타 ----- */
-
-  const ctaCopy = pick(
-    [
-      "현재 싱크볼 사진과 사이즈를 보내주시면\n설치 가능 제품과 시공 방법을 안내합니다.",
-      `${n} 주소와 싱크볼 사진만 보내주세요.\n맞는 모델과 총 비용을 정리해 드립니다.`,
-      "상판 타공 치수를 모르셔도 괜찮습니다.\n사진으로 먼저 확인해 드립니다.",
-    ],
-    seed(3)
-  );
-
-  const keywords = [
-    `${n} 싱크볼 교체`,
-    `${n} 사각싱크볼`,
-    `${n} 싱크볼 설치`,
-    ...towns.slice(0, 3).map((t) => `${strip(t)} 싱크볼 교체`),
-  ];
 
   return {
     short: n,
@@ -444,15 +234,13 @@ export function getDistrictContent(
     near,
     title,
     description,
-    keywords,
-    h1Sub,
+    keywords: [`${n} 싱크볼 교체`, `${n} 사각싱크볼`, ...towns.slice(0, 3).map((t) => `${strip(t)} 싱크볼 교체`)],
+    h1Sub: m[0],
     heroCopy,
-    intro,
     answer,
-    townTags,
-    faq,
-    productOrder: seed(7) % 4,
-    ctaCopy,
+    topics: [m, sub].map(([t, p]) => ({ t, p })),
+    faq: [{ q: k.c[0], a: k.c[1] }, { q: k.d[0], a: k.d[1] }, localFaq],
+    productOrder: seed("product") % 4,
   };
 }
 
